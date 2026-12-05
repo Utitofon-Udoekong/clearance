@@ -114,6 +114,46 @@ async function readApiResponse(response: Response, endpoint: string): Promise<Re
   return payload;
 }
 
+async function callAnvilRpc(method: string, params: unknown[]): Promise<void> {
+  const rpcUrl = chain.rpcUrls.default.http[0];
+  if (!rpcUrl) throw new Error("The Anvil RPC URL is not configured.");
+
+  const response = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
+  });
+  const result = await readApiResponse(response, `Anvil RPC ${method}`);
+  if (!response.ok) {
+    throw new Error(
+      typeof result.error === "string" ? result.error : `Anvil RPC ${method} failed (HTTP ${response.status}).`,
+    );
+  }
+  if (isApiRecord(result.error)) {
+    throw new Error(
+      typeof result.error.message === "string" ? result.error.message : `Anvil RPC ${method} failed.`,
+    );
+  }
+  if (typeof result.error === "string") throw new Error(result.error);
+}
+
+async function mineAnvilUntil(targetTimestamp: bigint): Promise<void> {
+  if (chain.id !== 31337) throw new Error("Local block mining is only available on Anvil.");
+  const latestBlock = await publicClient.getBlock();
+  if (latestBlock.timestamp >= targetTimestamp) return;
+
+  if (targetTimestamp - latestBlock.timestamp > 3600n) {
+    throw new Error("Anvil is more than an hour behind the local clock; refusing to jump its clock.");
+  }
+  await callAnvilRpc("anvil_setNextBlockTimestamp", [`0x${targetTimestamp.toString(16)}`]);
+  await callAnvilRpc("anvil_mine", ["0x1"]);
+
+  const advancedBlock = await publicClient.getBlock();
+  if (advancedBlock.timestamp < targetTimestamp) {
+    throw new Error("Anvil did not advance to the requested block timestamp.");
+  }
+}
+
 let writeQueue: Promise<void> = Promise.resolve();
 
 function enqueueWrite<T>(work: () => Promise<T>): Promise<T> {
@@ -241,10 +281,10 @@ export default function HomePage() {
   const [maxSessionBet, setMaxSessionBet] = useState("0.01");
   const [totalSessionLimit, setTotalSessionLimit] = useState("0.05");
   const closing = useRef(false);
+  const closeRetryAfter = useRef(0);
   const progressing = useRef(false);
   const betting = useRef(false);
   const settling = useRef(new Set<string>());
-  const [shownAt, setShownAt] = useState(0);
 
   const mounted = useMounted();
   const connected = mounted && isConnected && address ? address : undefined;
@@ -361,12 +401,15 @@ export default function HomePage() {
 
   useEffect(() => {
     if (chain.id !== 31337 || !ready || view !== "closing" || !loop || pending) return;
+    if (Date.now() < closeRetryAfter.current) return;
     if (closing.current) return;
     closing.current = true;
     void (async () => {
       setPending(true);
       setError("");
       try {
+        const wallTimestamp = BigInt(Math.floor(Date.now() / 1000));
+        await mineAnvilUntil(wallTimestamp > loop.windowEnd ? wallTimestamp : loop.windowEnd);
         const hash = await submit({ functionName: "closeWindow", args: [] }, true);
         await publicClient.waitForTransactionReceipt({ hash });
         await refresh();
@@ -377,7 +420,9 @@ export default function HomePage() {
           raw.includes("0xa4229fab") ||
           raw.includes("AlreadyReleased") ||
           raw.includes("0x63b4904e");
-        if (!alreadyClosed) {
+        if (alreadyClosed) {
+          closeRetryAfter.current = Date.now() + 1000;
+        } else {
           setError(readable(cause, "Could not close the round."));
         }
       } finally {
@@ -404,52 +449,40 @@ export default function HomePage() {
   }, [loop, refresh, view]);
 
   const resultId = view === "result" && loop ? loop.id.toString() : "";
-  const holdLeft = shownAt === 0 ? 2 : Math.max(0, (shownAt + 2000 - now) / 1000);
+  const advanceAt = loop ? loop.settledAtMs / 1000n + 2n : 0n;
+  const holdLeft = Math.max(0, (Number(advanceAt * 1000n) - now) / 1000);
 
   useEffect(() => {
-    setShownAt(resultId ? Date.now() : 0);
-  }, [resultId]);
-
-  useEffect(() => {
-    if (chain.id !== 31337 || !resultId) return;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void (async () => {
-        for (let attempt = 0; attempt < 8 && !cancelled; attempt += 1) {
-          try {
-            const hash = await submit(
-              { functionName: "advance", args: [] },
-              true,
-            );
-            await publicClient.waitForTransactionReceipt({ hash });
-            if (!cancelled) await refreshRef.current?.();
-            return;
-          } catch (cause: unknown) {
-            const raw = cause instanceof Error ? cause.message : "";
-            const finished = raw.includes("NotSettled");
-            if (finished) return;
-            if (attempt === 7 && !cancelled) setError(readable(cause, "Could not open the next round."));
-            await new Promise((resolve) => setTimeout(resolve, 400));
-          }
+    if (chain.id !== 31337 || !resultId || !loop || BigInt(Math.floor(now / 1000)) < advanceAt) return;
+    if (progressing.current) return;
+    progressing.current = true;
+    void (async () => {
+      try {
+        const wallTimestamp = BigInt(Math.floor(Date.now() / 1000));
+        await mineAnvilUntil(wallTimestamp > advanceAt ? wallTimestamp : advanceAt);
+        const hash = await submit({ functionName: "advance", args: [] }, true);
+        await publicClient.waitForTransactionReceipt({ hash });
+        await refreshRef.current?.();
+      } catch (cause: unknown) {
+        const raw = cause instanceof Error ? cause.message : "";
+        if (!raw.includes("NotSettled")) {
+          setError(readable(cause, "Could not open the next round."));
         }
-      })();
-    }, 2000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [resultId]);
+      } finally {
+        progressing.current = false;
+      }
+    })();
+  }, [advanceAt, loop, now, resultId]);
 
   useEffect(() => {
     if (chain.id === 31337 || !ready || !loop) return;
-    const action = view === "closing" ? "close" : view === "result" && shownAt > 0 ? "advance" : null;
+    const action = view === "closing" ? "close" : view === "result" ? "advance" : null;
     if (!action) return;
 
     let cancelled = false;
     let failed = false;
     const progress = async () => {
       if (cancelled || failed || progressing.current) return;
-      if (action === "advance" && Date.now() < shownAt + 2000) return;
       progressing.current = true;
       try {
         const response = await fetch("/api/relay/progress", {
@@ -484,7 +517,7 @@ export default function HomePage() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [chain.id, loop?.id, ready, resultId, shownAt, view]);
+  }, [chain.id, loop?.id, ready, resultId, view]);
 
   async function startQuickBetting(useExistingCredit = false) {
     if (!connected) {

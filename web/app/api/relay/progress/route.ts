@@ -43,7 +43,7 @@ export async function POST(request: Request) {
 
     const functionName = action === "close" ? "closeWindow" : "advance";
     const simulation = await publicClient.simulateContract({
-      account: account.address,
+      account,
       address: auction,
       abi: auctionAbi,
       functionName,
@@ -53,6 +53,7 @@ export async function POST(request: Request) {
     return Response.json({ status: "submitted", action, hash });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : "Round progression failed.";
+    console.error("Round progression relay failed:", { action, message });
     return Response.json({ error: message }, { status: 503 });
   }
 }

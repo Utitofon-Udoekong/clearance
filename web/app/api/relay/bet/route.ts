@@ -136,7 +136,7 @@ export async function POST(request: Request) {
     if (credit < amount) return Response.json({ error: "Deposit more ETH before placing this bet." }, { status: 402 });
 
     const simulation = await publicClient.simulateContract({
-      account: account.address,
+      account,
       address: auction,
       abi: auctionAbi,
       functionName: "postBondFor",
