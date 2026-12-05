@@ -1,0 +1,11 @@
+cache/
+out/
+broadcast/
+lib/
+.env
+deployments/
+
+web/node_modules/
+web/.next/
+web/.env.local
+web/tsconfig.tsbuildinfo
