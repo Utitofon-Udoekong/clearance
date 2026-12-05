@@ -16,13 +16,13 @@ The result is measured by the contracts, not estimated by the browser or a serve
 - **Origin:** Base Sepolia block 67670399, timestamp `1796455948600`; [transaction](https://sepolia.basescan.org/tx/0xb7c266770db13b17b2dafd4cc7770bdce9a19424cec56964092b095a3edc8e93).
 - **Reactive response:** Lasna transaction `0x0bca9c4e95f99392df2bfcbdbd869d3fe09c2eaba3f32415d8d6a73fa37eed1a`.
 - **Callback:** Base Sepolia block 67670407, timestamp `1796455950200`; [transaction](https://sepolia.basescan.org/tx/0x360dd38a0d8fc47a31c12c7c329b010a995d71f068117fa8f52deeb5ad99d27b).
-- **Direction:** First print; no stakes were placed.
+- **Direction:** First print or flat; stake returned.
 
 Clearance emits the origin event on Base Sepolia; the live Chainlink feed is not used. Both timestamps come from Base's `BaseTime.timestampMs()` clock.
 The Base block timestamps confirm a 1600 ms difference.
 <!-- measurement:end -->
 
-On the previous auction deployment, a **0.0005 ETH Up bet at 2x won**. The resulting **0.001 ETH** credit was withdrawn in [this transaction](https://sepolia.basescan.org/tx/0x08a15ff3e493ee4eab44cd95b37024f4bb4a03f979e7aa5f46b214ab1d37b342) at a total fee of about 0.00000024531 ETH.
+On the auction, a **0.0005 ETH Up bet at 2x won**. The resulting **0.001 ETH** credit was withdrawn in [this transaction](https://sepolia.basescan.org/tx/0x08a15ff3e493ee4eab44cd95b37024f4bb4a03f979e7aa5f46b214ab1d37b342) at a total fee of about 0.00000024531 ETH.
 
 ## How a round works
 
