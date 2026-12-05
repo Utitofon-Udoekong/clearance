@@ -229,6 +229,19 @@ main {
 
 .form label { display: grid; gap: 0.3rem; color: var(--dim); font-size: 0.8rem; }
 
+.funding {
+  display: grid;
+  gap: 0.6rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line);
+}
+
+.funding-balance { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+
+.funding-balance .num { font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+
+.funding-note { margin: 0; color: var(--dim); font-size: 0.78rem; }
+
 .book { list-style: none; margin: 0; padding: 0; display: grid; }
 
 .board-block { display: grid; gap: 0.35rem; }

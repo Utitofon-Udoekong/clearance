@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
-import { encodeFunctionData, formatEther, parseEther, type Address, type Hex } from "viem";
+import { encodeFunctionData, formatEther, isAddress, parseEther, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { useAccount, useConnect, useDisconnect } from "wagmi";
 import { writeContract } from "wagmi/actions";
 import { auctionAbi } from "../lib/abi";
@@ -33,6 +34,27 @@ type Bond = { bidder: Address; up: boolean; amount: bigint; multiplier: number }
 
 const MULTIPLIERS = [1, 2, 3, 16] as const;
 type Multiplier = (typeof MULTIPLIERS)[number];
+const BET_INTENT_TYPES = {
+  BetIntent: [
+    { name: "owner", type: "address" },
+    { name: "loopId", type: "uint256" },
+    { name: "up", type: "bool" },
+    { name: "multiplier", type: "uint8" },
+    { name: "amount", type: "uint256" },
+    { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
+  ],
+} as const;
+
+type SessionAccount = ReturnType<typeof privateKeyToAccount>;
+type QuickSession = {
+  owner: Address;
+  address: Address;
+  account: SessionAccount;
+  maxBet: bigint;
+  totalLimit: bigint;
+  expiresAt: bigint;
+};
 
 type Side = "up" | "down" | "both" | "none";
 type Mark = "Open" | "Won" | "Lost" | "Returned";
@@ -95,6 +117,9 @@ async function submit(request: WriteRequest, useLocal: boolean): Promise<`0x${st
 async function dispatch(request: WriteRequest, useLocal: boolean): Promise<`0x${string}`> {
   if (!auctionAddress) throw new Error("The round contract is not configured.");
   const wallet = useLocal ? localWallet() : null;
+  if (useLocal && !wallet) {
+    throw new Error("Set NEXT_PUBLIC_LOCAL_KEY to an unlocked Anvil test key for local automation.");
+  }
   switch (request.functionName) {
     case "closeWindow":
       return wallet
@@ -190,7 +215,13 @@ export default function HomePage() {
   const [stake, setStake] = useState("0.001");
   const [multiple, setMultiple] = useState<Multiplier>(2);
   const [house, setHouse] = useState(0n);
+  const [quickSession, setQuickSession] = useState<QuickSession | null>(null);
+  const [savedSessionKey, setSavedSessionKey] = useState<Address | null>(null);
+  const [depositAmount, setDepositAmount] = useState("0.01");
+  const [maxSessionBet, setMaxSessionBet] = useState("0.01");
+  const [totalSessionLimit, setTotalSessionLimit] = useState("0.05");
   const closing = useRef(false);
+  const progressing = useRef(false);
   const betting = useRef(false);
   const settling = useRef(new Set<string>());
   const [shownAt, setShownAt] = useState(0);
@@ -199,10 +230,23 @@ export default function HomePage() {
   const connected = mounted && isConnected && address ? address : undefined;
   const localAccount = mounted && !isConnected && chain.id === 31337 ? localWallet()?.account.address : undefined;
   const signer = connected ?? localAccount;
-
-  const connectedRef = useRef(false);
+  const activeSession =
+    quickSession && connected && quickSession.owner.toLowerCase() === connected.toLowerCase() ? quickSession : null;
   const refreshRef = useRef<(() => Promise<void>) | null>(null);
-  connectedRef.current = Boolean(connected);
+
+  useEffect(() => {
+    if (!connected) {
+      setSavedSessionKey(null);
+      setQuickSession(null);
+      return;
+    }
+    const storageKey = `clearance.session.${chain.id}.${connected.toLowerCase()}`;
+    const saved = window.localStorage.getItem(storageKey);
+    setSavedSessionKey(saved && isAddress(saved) ? (saved as Address) : null);
+    setQuickSession((current) =>
+      current && current.owner.toLowerCase() === connected.toLowerCase() ? current : null,
+    );
+  }, [connected]);
 
   const refresh = useCallback(async () => {
     if (!auctionAddress) return;
@@ -296,16 +340,14 @@ export default function HomePage() {
   const pauseLeft = loop ? Math.max(0, Number(loop.windowStart) - now / 1000) : 0;
 
   useEffect(() => {
-    if (!ready || view !== "closing" || !loop || pending) return;
-    const useLocal = chain.id === 31337;
-    if (!useLocal && !connected) return;
+    if (chain.id !== 31337 || !ready || view !== "closing" || !loop || pending) return;
     if (closing.current) return;
     closing.current = true;
     void (async () => {
       setPending(true);
       setError("");
       try {
-        const hash = await submit({ functionName: "closeWindow", args: [] }, useLocal);
+        const hash = await submit({ functionName: "closeWindow", args: [] }, true);
         await publicClient.waitForTransactionReceipt({ hash });
         await refresh();
       } catch (cause: unknown) {
@@ -323,7 +365,7 @@ export default function HomePage() {
         setPending(false);
       }
     })();
-  }, [connected, loop, pending, ready, refresh, view]);
+  }, [loop, pending, ready, refresh, view]);
 
   useEffect(() => {
     if (chain.id !== 31337 || view !== "measuring" || !loop) return;
@@ -345,8 +387,11 @@ export default function HomePage() {
   const holdLeft = shownAt === 0 ? 2 : Math.max(0, (shownAt + 2000 - now) / 1000);
 
   useEffect(() => {
-    if (!resultId) return;
-    setShownAt(Date.now());
+    setShownAt(resultId ? Date.now() : 0);
+  }, [resultId]);
+
+  useEffect(() => {
+    if (chain.id !== 31337 || !resultId) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -354,7 +399,7 @@ export default function HomePage() {
           try {
             const hash = await submit(
               { functionName: "advance", args: [] },
-              chain.id === 31337 || !connectedRef.current,
+              true,
             );
             await publicClient.waitForTransactionReceipt({ hash });
             if (!cancelled) await refreshRef.current?.();
@@ -374,6 +419,247 @@ export default function HomePage() {
       clearTimeout(timer);
     };
   }, [resultId]);
+
+  useEffect(() => {
+    if (chain.id === 31337 || !ready || !loop) return;
+    const action = view === "closing" ? "close" : view === "result" && shownAt > 0 ? "advance" : null;
+    if (!action) return;
+
+    let cancelled = false;
+    let failed = false;
+    const progress = async () => {
+      if (cancelled || failed || progressing.current) return;
+      if (action === "advance" && Date.now() < shownAt + 2000) return;
+      progressing.current = true;
+      try {
+        const response = await fetch("/api/relay/progress", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        const data = (await response.json()) as { status?: string; hash?: string; error?: string };
+        if (!response.ok) throw new Error(data.error ?? "Could not advance the round.");
+        if (data.status === "submitted") {
+          if (!data.hash || !/^0x[0-9a-f]{64}$/i.test(data.hash)) {
+            throw new Error("The round relay returned an invalid transaction hash.");
+          }
+          await publicClient.waitForTransactionReceipt({ hash: data.hash as Hex });
+          if (!cancelled) await refreshRef.current?.();
+        }
+      } catch (cause: unknown) {
+        failed = true;
+        if (!cancelled) setError(readable(cause, "Could not advance the round."));
+      } finally {
+        progressing.current = false;
+      }
+    };
+
+    void progress();
+    const timer = setInterval(() => void progress(), 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [chain.id, loop?.id, ready, resultId, shownAt, view]);
+
+  async function startQuickBetting(useExistingCredit = false) {
+    if (!connected) {
+      setError("Connect the wallet that will own the deposited balance.");
+      return;
+    }
+    if (!auctionAddress) {
+      setError("The round contract is not configured.");
+      return;
+    }
+    if (savedSessionKey) {
+      setError("Revoke the saved session key before creating another one.");
+      return;
+    }
+
+    let deposit: bigint;
+    let maxBet: bigint;
+    let totalLimit: bigint;
+    try {
+      deposit = useExistingCredit ? 0n : parseEther(depositAmount);
+      maxBet = parseEther(maxSessionBet);
+      totalLimit = parseEther(totalSessionLimit);
+    } catch {
+      setError("Enter valid ETH amounts for the deposit and session limits.");
+      return;
+    }
+    const uint128Max = (1n << 128n) - 1n;
+    if (
+      deposit < 0n ||
+      (deposit === 0n && owed < MIN_STAKE) ||
+      maxBet < MIN_STAKE ||
+      totalLimit < maxBet ||
+      totalLimit > uint128Max
+    ) {
+      setError("Deposit ETH or have at least 0.0005 ETH credit. The per-bet limit must be at least 0.0005 ETH and no greater than the total limit.");
+      return;
+    }
+
+    const sessionAccount = privateKeyToAccount(generatePrivateKey());
+    const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 24 * 60 * 60);
+    setPending(true);
+    setError("");
+    try {
+      const hash =
+        deposit === 0n
+          ? await writeContract(config, {
+              address: auctionAddress,
+              abi: auctionAbi,
+              chainId: chain.id,
+              functionName: "authorizeSessionKey",
+              args: [sessionAccount.address, maxBet, totalLimit, expiresAt],
+            })
+          : await writeContract(config, {
+              address: auctionAddress,
+              abi: auctionAbi,
+              chainId: chain.id,
+              functionName: "depositAndAuthorizeSession",
+              args: [sessionAccount.address, maxBet, totalLimit, expiresAt],
+              value: deposit,
+            });
+      await publicClient.waitForTransactionReceipt({ hash });
+      const session: QuickSession = {
+        owner: connected,
+        address: sessionAccount.address,
+        account: sessionAccount,
+        maxBet,
+        totalLimit,
+        expiresAt,
+      };
+      setQuickSession(session);
+      setSavedSessionKey(session.address);
+      try {
+        window.localStorage.setItem(
+          `clearance.session.${chain.id}.${connected.toLowerCase()}`,
+          session.address,
+        );
+      } catch {
+        setError("Session enabled for this tab, but the browser could not save its public key for revocation after reload.");
+      }
+      await refresh();
+    } catch (cause: unknown) {
+      setError(readable(cause, "Could not set up quick betting."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function depositMore() {
+    if (!connected || !auctionAddress) return;
+    let amount: bigint;
+    try {
+      amount = parseEther(depositAmount);
+    } catch {
+      setError("Enter a valid ETH deposit amount.");
+      return;
+    }
+    if (amount <= 0n) {
+      setError("Deposit must be greater than zero.");
+      return;
+    }
+
+    setPending(true);
+    setError("");
+    try {
+      const hash = await writeContract(config, {
+        address: auctionAddress,
+        abi: auctionAbi,
+        chainId: chain.id,
+        functionName: "deposit",
+        args: [],
+        value: amount,
+      });
+      await publicClient.waitForTransactionReceipt({ hash });
+      await refresh();
+    } catch (cause: unknown) {
+      setError(readable(cause, "Could not deposit ETH."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function revokeQuickBetting() {
+    if (!connected || !savedSessionKey || !auctionAddress) return;
+    setPending(true);
+    setError("");
+    try {
+      const hash = await writeContract(config, {
+        address: auctionAddress,
+        abi: auctionAbi,
+        chainId: chain.id,
+        functionName: "revokeSessionKey",
+        args: [savedSessionKey],
+      });
+      await publicClient.waitForTransactionReceipt({ hash });
+      setQuickSession(null);
+      setSavedSessionKey(null);
+      try {
+        window.localStorage.removeItem(`clearance.session.${chain.id}.${connected.toLowerCase()}`);
+      } catch {
+        setError("The session was revoked on-chain, but its saved public address could not be removed from this browser.");
+      }
+    } catch (cause: unknown) {
+      setError(readable(cause, "Could not revoke the betting session."));
+    } finally {
+      setPending(false);
+      await refresh();
+    }
+  }
+
+  async function relaySessionBet(session: QuickSession, up: boolean, amount: bigint): Promise<Hex> {
+    if (!loop) throw new Error("The current round is not loaded.");
+    const nonce = await publicClient.readContract({
+      address: auctionAddress!,
+      abi: auctionAbi,
+      functionName: "sessionNonces",
+      args: [session.owner, session.address],
+    });
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    const deadline = now + 60n < session.expiresAt ? now + 60n : session.expiresAt;
+    if (deadline <= now) throw new Error("The betting session has expired. Authorize a new session to continue.");
+    const message = {
+      owner: session.owner,
+      loopId: loop.id,
+      up,
+      multiplier: multiple,
+      amount,
+      nonce,
+      deadline,
+    };
+    const signature = await session.account.signTypedData({
+      domain: {
+        name: "ClearanceAuction",
+        version: "1",
+        chainId: chain.id,
+        verifyingContract: auctionAddress!,
+      },
+      types: BET_INTENT_TYPES,
+      primaryType: "BetIntent",
+      message,
+    });
+    const response = await fetch("/api/relay/bet", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        owner: session.owner,
+        sessionKey: session.address,
+        loopId: loop.id.toString(),
+        up,
+        multiplier: multiple,
+        amount: amount.toString(),
+        nonce: nonce.toString(),
+        deadline: deadline.toString(),
+        signature,
+      }),
+    });
+    const result = (await response.json()) as { hash?: string; error?: string };
+    if (!response.ok || !result.hash) throw new Error(result.error ?? "The relayer did not accept the bet.");
+    return result.hash as Hex;
+  }
 
   async function onConnect() {
     const connector = connectors[0];
@@ -406,16 +692,28 @@ export default function HomePage() {
       setError("Stake at least 0.0005 ETH.");
       return;
     }
-    if (balance < MIN_STAKE) {
-      setError("The wallet needs at least 0.0005 ETH.");
-      return;
+    if (activeSession) {
+      if (owed < value) {
+        setError("Your betting credit does not cover this stake. Deposit more ETH.");
+        return;
+      }
+      if (value > activeSession.maxBet) {
+        setError("This stake exceeds the session's per-bet limit.");
+        return;
+      }
+    } else {
+      if (balance < MIN_STAKE) {
+        setError("The wallet needs at least 0.0005 ETH.");
+        return;
+      }
+      const availableCredit = owed < value ? owed : value;
+      if (value - availableCredit > balance) {
+        setError("The wallet does not cover that stake.");
+        return;
+      }
     }
-    const fromCredit = owed < value ? owed : value;
+    const fromCredit = activeSession ? value : owed < value ? owed : value;
     const pay = value - fromCredit;
-    if (pay > balance) {
-      setError("The wallet does not cover that stake.");
-      return;
-    }
     setPending(true);
     betting.current = true;
     setError("");
@@ -424,7 +722,9 @@ export default function HomePage() {
       setBets((current) => [...current, { bidder: signer, up, amount: value, multiplier: multiple }]);
     }
     try {
-      const hash = await submit({ functionName: "postBond", args: [up, multiple, value], value: pay }, !connected);
+      const hash = activeSession
+        ? await relaySessionBet(activeSession, up, value)
+        : await submit({ functionName: "postBond", args: [up, multiple, value], value: pay }, !connected);
       await publicClient.waitForTransactionReceipt({ hash });
       await refresh();
     } catch (cause: unknown) {
@@ -498,6 +798,103 @@ export default function HomePage() {
               <dd>{new Set((view === "pause" && result ? resultBets : bets).map((bet) => bet.bidder.toLowerCase())).size}</dd>
             </div>
           </dl>
+          <section className="funding" aria-label="Betting balance and quick bet session">
+            <div className="funding-balance">
+              <span className="panel-title">Betting credit</span>
+              <span className="num">{formatEther(owed)} ETH</span>
+            </div>
+            {!connected ? (
+              <p className="empty">Connect your wallet to deposit and enable quick betting.</p>
+            ) : activeSession ? (
+              <>
+                <p className="funding-note">
+                  Quick bets are active for this tab. The session can stake up to {formatEther(activeSession.maxBet)} ETH
+                  per bet, with a {formatEther(activeSession.totalLimit)} ETH total limit. It expires in 24 hours.
+                </p>
+                <form
+                  className="form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void depositMore();
+                  }}
+                >
+                  <label>
+                    Add ETH credit
+                    <input
+                      aria-label="Additional deposit in ETH"
+                      inputMode="decimal"
+                      value={depositAmount}
+                      onChange={(event) => setDepositAmount(event.target.value)}
+                    />
+                  </label>
+                  <button type="submit" disabled={pending}>Deposit</button>
+                </form>
+                <button type="button" disabled={pending} onClick={() => void revokeQuickBetting()}>
+                  Revoke quick-bet access
+                </button>
+              </>
+            ) : savedSessionKey ? (
+              <>
+                <p className="funding-note">
+                  A session key was authorized for this wallet, but its signing key is not available in this tab.
+                  Revoke it before creating another session. Any remaining credit can still be withdrawn.
+                </p>
+                <button type="button" disabled={pending} onClick={() => void revokeQuickBetting()}>
+                  Revoke saved session
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="funding-note">
+                  Deposit and authorize a tab-only betting key in one wallet transaction. Bets use this credit without
+                  a MetaMask confirmation each time. The key cannot withdraw and expires after 24 hours.
+                </p>
+                <form
+                  className="form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void startQuickBetting();
+                  }}
+                >
+                  <label>
+                    Deposit ETH
+                    <input
+                      aria-label="Deposit amount in ETH"
+                      inputMode="decimal"
+                      value={depositAmount}
+                      onChange={(event) => setDepositAmount(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Maximum per bet
+                    <input
+                      aria-label="Maximum per bet in ETH"
+                      inputMode="decimal"
+                      value={maxSessionBet}
+                      onChange={(event) => setMaxSessionBet(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Total session stake limit
+                    <input
+                      aria-label="Total session limit in ETH"
+                      inputMode="decimal"
+                      value={totalSessionLimit}
+                      onChange={(event) => setTotalSessionLimit(event.target.value)}
+                    />
+                  </label>
+                  <button className="primary" type="submit" disabled={pending}>
+                    Deposit & enable quick bets
+                  </button>
+                </form>
+                {owed >= MIN_STAKE ? (
+                  <button type="button" disabled={pending} onClick={() => void startQuickBetting(true)}>
+                    Enable quick bets using existing credit
+                  </button>
+                ) : null}
+              </>
+            )}
+          </section>
           {view === "result" || view === "measuring" || view === "pause" ? null : (
             <form
               className="form"
@@ -518,10 +915,10 @@ export default function HomePage() {
               </div>
               <p className="earn">Earns {earnLabel(stake, multiple)} ETH</p>
               <div className="sides">
-                <button className="up" type="button" disabled={pending || !signer || view !== "betting" || !stakeCovered(stake, balance, owed)} onClick={() => void onBet(true)}>
+                <button className="up" type="button" disabled={pending || !signer || view !== "betting" || !(activeSession ? sessionStakeCovered(stake, owed) : stakeCovered(stake, balance, owed))} onClick={() => void onBet(true)}>
                   Up
                 </button>
-                <button className="down" type="button" disabled={pending || !signer || view !== "betting" || !stakeCovered(stake, balance, owed)} onClick={() => void onBet(false)}>
+                <button className="down" type="button" disabled={pending || !signer || view !== "betting" || !(activeSession ? sessionStakeCovered(stake, owed) : stakeCovered(stake, balance, owed))} onClick={() => void onBet(false)}>
                   Down
                 </button>
               </div>
@@ -1242,6 +1639,15 @@ function stakeCovered(stake: string, balance: bigint, credit: bigint): boolean {
     if (value < MIN_STAKE || balance < MIN_STAKE) return false;
     const pay = credit >= value ? 0n : value - credit;
     return pay <= balance;
+  } catch {
+    return false;
+  }
+}
+
+function sessionStakeCovered(stake: string, credit: bigint): boolean {
+  try {
+    const value = parseEther(stake);
+    return value >= MIN_STAKE && value <= credit;
   } catch {
     return false;
   }

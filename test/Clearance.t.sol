@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
-import { Test } from "forge-std/Test.sol";
-import { IPayable } from "@reactive/src/interfaces/IPayable.sol";
-import { IReactive } from "@reactive/src/interfaces/IReactive.sol";
-import { AbstractPayer } from "@reactive/src/base/AbstractPayer.sol";
-import { AbstractCallback } from "@reactive/src/base/AbstractCallback.sol";
-import { ClearanceAuction } from "../src/ClearanceAuction.sol";
-import { ClearanceReactive } from "../src/ClearanceReactive.sol";
-import { BaseTimeStub } from "../src/dev/BaseTimeStub.sol";
-import { SystemStub } from "./SystemStub.sol";
-import { IClearanceAuction } from "../src/interfaces/IClearanceAuction.sol";
+import {Test} from "forge-std/Test.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {ClearanceAuction} from "../src/ClearanceAuction.sol";
+import {ClearanceReactive} from "../src/ClearanceReactive.sol";
+import {BaseTimeStub} from "../src/dev/BaseTimeStub.sol";
+import {SystemStub} from "./SystemStub.sol";
+import {IClearanceAuction} from "../src/interfaces/IClearanceAuction.sol";
 
 contract ClearanceTest is Test {
     address internal constant SYSTEM = 0x8888888888888888888888888888888888888888;
     address internal constant BASE_TIME = 0x4200000000000000000000000000000000000030;
-    uint256 internal constant TOPIC =
-        0x0559884fd3a460db3073b7fc896cc77986f16e378210ded43186175bf646fc5f;
+    uint256 internal constant TOPIC = 0x0559884fd3a460db3073b7fc896cc77986f16e378210ded43186175bf646fc5f;
 
     ClearanceAuction internal auction;
     ClearanceReactive internal reactive;
@@ -40,7 +39,7 @@ contract ClearanceTest is Test {
         auction = new ClearanceAuction(IPayable(proxy), address(reactive), address(this));
         reactive.setAuction(address(auction));
         vm.deal(address(this), 100 ether);
-        auction.fundHouse{ value: 100 ether }();
+        auction.fundHouse{value: 100 ether}();
 
         assertEq(SystemStub(payable(SYSTEM)).subscriptions(), 1);
     }
@@ -48,6 +47,114 @@ contract ClearanceTest is Test {
     function test_answerUpdatedTopic_matchesChainlink() public view {
         assertEq(reactive.ANSWER_UPDATED_TOPIC(), uint256(keccak256("AnswerUpdated(int256,uint256,uint256)")));
         assertEq(reactive.ANSWER_UPDATED_TOPIC(), TOPIC);
+    }
+
+    function test_depositCreatesWithdrawableBetCredit() public {
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        auction.deposit{value: 1 ether}();
+
+        assertEq(auction.withdrawable(alice), 1 ether);
+        assertEq(auction.claimable(), 1 ether);
+        assertEq(address(auction.vault()).balance, 101 ether);
+
+        vm.prank(alice);
+        auction.postBond(true, 2, 0.5 ether);
+        assertEq(auction.withdrawable(alice), 0.5 ether);
+        assertEq(auction.claimable(), 0.5 ether);
+        assertEq(auction.locked(), 0.5 ether);
+    }
+
+    function test_sessionKeyPlacesBetFromDepositedCredit() public {
+        uint256 sessionPrivateKey = 0xA11CE;
+        address sessionKey = vm.addr(sessionPrivateKey);
+        uint256 deadline = block.timestamp + 1 hours;
+        uint64 expiresAt = uint64(deadline + 1 hours);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        auction.depositAndAuthorizeSession{value: 1 ether}(sessionKey, 0.5 ether, 1 ether, expiresAt);
+
+        bytes memory signature = _signSessionBet(sessionPrivateKey, alice, 1, true, 2, 0.5 ether, 0);
+        vm.prank(bob);
+        auction.postBondFor(alice, sessionKey, true, 2, 0.5 ether, 0, deadline, signature);
+
+        (address[] memory bidders,,,) = auction.getBonds(1);
+        assertEq(bidders[0], alice);
+        assertEq(auction.withdrawable(alice), 0.5 ether);
+        assertEq(auction.sessionNonces(alice, sessionKey), 1);
+        (,, uint128 spent,) = auction.sessionKeys(alice, sessionKey);
+        assertEq(spent, 0.5 ether);
+    }
+
+    function test_sessionKeyCanBeAuthorizedAgainstExistingCredit() public {
+        uint256 sessionPrivateKey = 0xA11CE;
+        address sessionKey = vm.addr(sessionPrivateKey);
+        uint256 deadline = block.timestamp + 1 hours;
+        uint64 expiresAt = uint64(deadline + 1 hours);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        auction.deposit{value: 1 ether}();
+        vm.prank(alice);
+        auction.authorizeSessionKey(sessionKey, 0.5 ether, 1 ether, expiresAt);
+
+        bytes memory signature = _signSessionBet(sessionPrivateKey, alice, 1, true, 2, 0.5 ether, 0);
+        vm.prank(bob);
+        auction.postBondFor(alice, sessionKey, true, 2, 0.5 ether, 0, deadline, signature);
+
+        assertEq(auction.withdrawable(alice), 0.5 ether);
+        assertEq(auction.sessionNonces(alice, sessionKey), 1);
+    }
+
+    function test_sessionKeyCannotExceedTotalLimit() public {
+        uint256 sessionPrivateKey = 0xA11CE;
+        address sessionKey = vm.addr(sessionPrivateKey);
+        uint256 deadline = block.timestamp + 1 hours;
+        uint64 expiresAt = uint64(deadline + 1 hours);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        auction.depositAndAuthorizeSession{value: 1 ether}(sessionKey, 0.5 ether, 0.5 ether, expiresAt);
+
+        bytes memory signature = _signSessionBet(sessionPrivateKey, alice, 1, true, 2, 0.5 ether, 0);
+        vm.prank(bob);
+        auction.postBondFor(alice, sessionKey, true, 2, 0.5 ether, 0, deadline, signature);
+
+        bytes memory nextSignature = _signSessionBet(sessionPrivateKey, alice, 1, true, 2, 0.5 ether, 1);
+        vm.prank(bob);
+        vm.expectRevert(ClearanceAuction.SessionLimitExceeded.selector);
+        auction.postBondFor(alice, sessionKey, true, 2, 0.5 ether, 1, deadline, nextSignature);
+        assertEq(auction.sessionNonces(alice, sessionKey), 1);
+    }
+
+    function test_revokedSessionKeyCannotPlaceBet() public {
+        uint256 sessionPrivateKey = 0xA11CE;
+        address sessionKey = vm.addr(sessionPrivateKey);
+        uint256 deadline = block.timestamp + 1 hours;
+        uint64 expiresAt = uint64(deadline + 1 hours);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        auction.depositAndAuthorizeSession{value: 1 ether}(sessionKey, 0.5 ether, 1 ether, expiresAt);
+        vm.prank(alice);
+        auction.revokeSessionKey(sessionKey);
+
+        bytes memory signature = _signSessionBet(sessionPrivateKey, alice, 1, true, 2, 0.5 ether, 0);
+        vm.prank(bob);
+        vm.expectRevert(ClearanceAuction.SessionInactive.selector);
+        auction.postBondFor(alice, sessionKey, true, 2, 0.5 ether, 0, deadline, signature);
+    }
+
+    function test_revert_sessionBetWithWrongSigner() public {
+        uint256 sessionPrivateKey = 0xA11CE;
+        address sessionKey = vm.addr(sessionPrivateKey);
+        uint256 deadline = block.timestamp + 1 hours;
+        uint64 expiresAt = uint64(deadline + 1 hours);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        auction.depositAndAuthorizeSession{value: 1 ether}(sessionKey, 0.5 ether, 1 ether, expiresAt);
+
+        bytes memory signature = _signSessionBet(0xB0B, alice, 1, true, 2, 0.5 ether, 0);
+        vm.prank(bob);
+        vm.expectRevert(ClearanceAuction.InvalidSessionSignature.selector);
+        auction.postBondFor(alice, sessionKey, true, 2, 0.5 ether, 0, deadline, signature);
     }
 
     function test_revert_unauthorizedCaller() public {
@@ -82,7 +189,10 @@ contract ClearanceTest is Test {
         assertEq(uint8(book.phase), uint8(ClearanceAuction.Phase.Settled));
         assertEq(book.winningBoundMs, 1);
         assertEq(book.measuredLatencyMs, 1200);
-        assertEq(auction.house() + auction.reserved() + auction.locked() + auction.claimable(), address(auction.vault()).balance);
+        assertEq(
+            auction.house() + auction.reserved() + auction.locked() + auction.claimable(),
+            address(auction.vault()).balance
+        );
         assertEq(_withdraw(alice), 2 ether);
         assertEq(auction.withdrawable(bob), 0);
         assertEq(auction.house(), 101 ether);
@@ -148,7 +258,7 @@ contract ClearanceTest is Test {
         vm.deal(alice, 1 ether);
         vm.prank(alice);
         vm.expectRevert(ClearanceAuction.PaymentMismatch.selector);
-        auction.postBond{ value: 1 ether }(true, 2, 1 ether);
+        auction.postBond{value: 1 ether}(true, 2, 1 ether);
 
         (uint256 lostId, uint256 lostOrigin) = _releaseOpen();
         _settleAt(lostId, lostOrigin, 1600);
@@ -165,14 +275,14 @@ contract ClearanceTest is Test {
         vm.deal(alice, 1 ether);
         vm.prank(alice);
         vm.expectRevert(ClearanceAuction.BondTooSmall.selector);
-        auction.postBond{ value: 0.0004 ether }(true, 2, 0.0004 ether);
+        auction.postBond{value: 0.0004 ether}(true, 2, 0.0004 ether);
     }
 
     function test_unbackedMultiplierReverts() public {
         vm.deal(alice, 10 ether);
         vm.prank(alice);
         vm.expectRevert(ClearanceAuction.HouseShort.selector);
-        auction.postBond{ value: 10 ether }(true, 16, 10 ether);
+        auction.postBond{value: 10 ether}(true, 16, 10 ether);
     }
 
     function test_withdrawHouseLeavesReservedProfit() public {
@@ -261,7 +371,7 @@ contract ClearanceTest is Test {
         vm.deal(alice, 1 ether);
         vm.prank(alice);
         vm.expectRevert(ClearanceAuction.WindowClosed.selector);
-        auction.postBond{ value: 1 ether }(true, 2, 1 ether);
+        auction.postBond{value: 1 ether}(true, 2, 1 ether);
     }
 
     function test_anyoneClosesWindow() public {
@@ -305,7 +415,7 @@ contract ClearanceTest is Test {
         vm.deal(alice, 1 ether);
         vm.prank(alice);
         vm.expectRevert(ClearanceAuction.AlreadyReleased.selector);
-        auction.postBond{ value: 1 ether }(true, 2, 1 ether);
+        auction.postBond{value: 1 ether}(true, 2, 1 ether);
     }
 
     function test_nextWindowOpensOnSettle() public {
@@ -320,7 +430,7 @@ contract ClearanceTest is Test {
         vm.deal(alice, 1 ether);
         vm.prank(alice);
         vm.expectRevert(ClearanceAuction.AlreadyReleased.selector);
-        auction.postBond{ value: 1 ether }(true, 2, 1 ether);
+        auction.postBond{value: 1 ether}(true, 2, 1 ether);
 
         vm.warp(auction.getLoop(1).settledAtMs / 1000 + 2);
         auction.advance();
@@ -381,7 +491,7 @@ contract ClearanceTest is Test {
         uint256 pay = amount - fromCredit;
         vm.deal(bidder, pay);
         vm.prank(bidder);
-        auction.postBond{ value: pay }(up, 2, amount);
+        auction.postBond{value: pay}(up, 2, amount);
     }
 
     function _withdraw(address bidder) internal returns (uint256 received) {
@@ -389,6 +499,21 @@ contract ClearanceTest is Test {
         vm.prank(bidder);
         auction.withdraw();
         received = bidder.balance - before;
+    }
+
+    function _signSessionBet(
+        uint256 privateKey,
+        address account,
+        uint256 loopId,
+        bool up,
+        uint8 multiplier,
+        uint256 amount,
+        uint256 nonce
+    ) internal view returns (bytes memory signature) {
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 digest = auction.hashBetIntent(account, loopId, up, multiplier, amount, nonce, deadline);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(privateKey, digest);
+        return abi.encodePacked(r, s, v);
     }
 
     function _setClock(uint256 seconds_, uint16 part) internal {

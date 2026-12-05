@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
-import { IPayable } from "@reactive/src/interfaces/IPayable.sol";
-import { AbstractCallback } from "@reactive/src/base/AbstractCallback.sol";
-import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
-import { Ownable2Step } from "@openzeppelin/contracts/access/Ownable2Step.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import { Address } from "@openzeppelin/contracts/utils/Address.sol";
-import { IBaseTime } from "./interfaces/IBaseTime.sol";
-import { IClearanceAuction } from "./interfaces/IClearanceAuction.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {IBaseTime} from "./interfaces/IBaseTime.sol";
+import {IClearanceAuction} from "./interfaces/IClearanceAuction.sol";
 
 /// @title BondVault
 /// @notice Holds bond ETH outside the callback contract so proxy `pay()` cannot spend it.
@@ -78,7 +79,23 @@ contract ClearanceAuction is IClearanceAuction, AbstractCallback, Ownable2Step, 
         uint64 windowStart;
     }
 
+    struct SessionKey {
+        uint128 maxBet;
+        uint128 totalLimit;
+        uint128 spent;
+        uint64 expiresAt;
+    }
+
+    bytes32 public constant BET_INTENT_TYPEHASH = keccak256(
+        "BetIntent(address owner,uint256 loopId,bool up,uint8 multiplier,uint256 amount,uint256 nonce,uint256 deadline)"
+    );
+    bytes32 private constant _DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes32 private constant _NAME_HASH = keccak256("ClearanceAuction");
+    bytes32 private constant _VERSION_HASH = keccak256("1");
+
     error ZeroAddress();
+    error ZeroDeposit();
     error NotOpen();
     error AlreadyReleased();
     error WindowOpen();
@@ -92,12 +109,24 @@ contract ClearanceAuction is IClearanceAuction, AbstractCallback, Ownable2Step, 
     error BadMultiplier();
     error HouseShort();
     error PaymentMismatch();
+    error InvalidSessionKey();
+    error InvalidSessionLimits();
+    error SessionInactive();
+    error SessionExpired();
+    error SessionLimitExceeded();
+    error InvalidSessionNonce();
+    error InvalidSessionSignature();
 
     /// @notice Chainlink-shaped origin. `roundId` is the loop id. `updatedAt` is origin `timestampMs`.
     event AnswerUpdated(int256 indexed current, uint256 indexed roundId, uint256 updatedAt);
 
     event WindowOpened(uint256 indexed loopId, uint64 windowEnd);
     event BondPosted(uint256 indexed loopId, address indexed bidder, bool up, uint8 multiplier, uint256 amount);
+    event Deposited(address indexed account, uint256 amount);
+    event SessionKeyAuthorized(
+        address indexed account, address indexed sessionKey, uint128 maxBet, uint128 totalLimit, uint64 expiresAt
+    );
+    event SessionKeyRevoked(address indexed account, address indexed sessionKey);
     event HouseFunded(address indexed from, uint256 amount);
     event HouseWithdrawn(address indexed to, uint256 amount);
     event Released(uint256 indexed loopId, uint256 originMs, uint256 originBlock);
@@ -122,6 +151,8 @@ contract ClearanceAuction is IClearanceAuction, AbstractCallback, Ownable2Step, 
     mapping(uint256 loopId => Loop loop_) internal _loops;
     mapping(uint256 loopId => mapping(uint256 index => Bond bond)) internal _bonds;
     mapping(address account => uint256 amount) public withdrawable;
+    mapping(address account => mapping(address sessionKey => SessionKey session)) public sessionKeys;
+    mapping(address account => mapping(address sessionKey => uint256 nonce)) public sessionNonces;
 
     constructor(IPayable callbackProxy_, address callbackSender_, address initialOwner_)
         payable
@@ -156,6 +187,33 @@ contract ClearanceAuction is IClearanceAuction, AbstractCallback, Ownable2Step, 
         emit HouseFunded(msg.sender, msg.value);
     }
 
+    /// @notice Deposits ETH as player credit for future bets or withdrawal.
+    function deposit() external payable nonReentrant {
+        _deposit(msg.sender, msg.value);
+    }
+
+    /// @notice Deposits ETH and authorizes a bounded session key in one wallet transaction.
+    function depositAndAuthorizeSession(address sessionKey, uint128 maxBet, uint128 totalLimit, uint64 expiresAt)
+        external
+        payable
+        nonReentrant
+    {
+        _deposit(msg.sender, msg.value);
+        _authorizeSessionKey(msg.sender, sessionKey, maxBet, totalLimit, expiresAt);
+    }
+
+    /// @notice Authorizes a session key without depositing additional ETH.
+    function authorizeSessionKey(address sessionKey, uint128 maxBet, uint128 totalLimit, uint64 expiresAt) external {
+        _authorizeSessionKey(msg.sender, sessionKey, maxBet, totalLimit, expiresAt);
+    }
+
+    /// @notice Revokes a session key immediately.
+    function revokeSessionKey(address sessionKey) external {
+        SessionKey storage session = sessionKeys[msg.sender][sessionKey];
+        session.expiresAt = 0;
+        emit SessionKeyRevoked(msg.sender, sessionKey);
+    }
+
     /// @notice Owner withdrawal of house surplus. Reserved profit and player credit stay in the vault.
     function withdrawHouse(address to, uint256 amount) external onlyOwner nonReentrant {
         if (to == address(0)) revert ZeroAddress();
@@ -174,6 +232,55 @@ contract ClearanceAuction is IClearanceAuction, AbstractCallback, Ownable2Step, 
     /// @notice Stakes `amount` on the open window. `up` says the next print is higher. `multiplier` is 1, 2, 3, or 16.
     /// @dev Open credit is spent first. `msg.value` must be the part of `amount` that credit does not cover.
     function postBond(bool up, uint8 multiplier, uint256 amount) external payable nonReentrant {
+        _postBond(msg.sender, up, multiplier, amount, msg.value);
+    }
+
+    /// @notice Places a bet from deposited player credit using an authorized, bounded session key.
+    function postBondFor(
+        address account,
+        address sessionKey,
+        bool up,
+        uint8 multiplier,
+        uint256 amount,
+        uint256 nonce,
+        uint256 deadline,
+        bytes calldata signature
+    ) external nonReentrant {
+        if (deadline < block.timestamp) revert SessionExpired();
+        SessionKey storage session = sessionKeys[account][sessionKey];
+        if (session.expiresAt == 0 || block.timestamp > session.expiresAt) revert SessionInactive();
+        if (deadline > session.expiresAt) revert SessionExpired();
+        if (nonce != sessionNonces[account][sessionKey]) revert InvalidSessionNonce();
+        if (amount > session.maxBet || amount > uint256(session.totalLimit - session.spent)) {
+            revert SessionLimitExceeded();
+        }
+
+        bytes32 digest = hashBetIntent(account, loopCount, up, multiplier, amount, nonce, deadline);
+        if (ECDSA.recover(digest, signature) != sessionKey) revert InvalidSessionSignature();
+
+        sessionNonces[account][sessionKey] = nonce + 1;
+        session.spent += uint128(amount);
+        _postBond(account, up, multiplier, amount, 0);
+    }
+
+    function hashBetIntent(
+        address account,
+        uint256 loopId,
+        bool up,
+        uint8 multiplier,
+        uint256 amount,
+        uint256 nonce,
+        uint256 deadline
+    ) public view returns (bytes32) {
+        bytes32 structHash = keccak256(
+            abi.encode(BET_INTENT_TYPEHASH, account, loopId, up, multiplier, amount, nonce, deadline)
+        );
+        bytes32 domainSeparator =
+            keccak256(abi.encode(_DOMAIN_TYPEHASH, _NAME_HASH, _VERSION_HASH, block.chainid, address(this)));
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+    }
+
+    function _postBond(address account, bool up, uint8 multiplier, uint256 amount, uint256 value) internal {
         uint256 loopId = loopCount;
         Loop storage loop_ = _loops[loopId];
         if (loop_.released) revert AlreadyReleased();
@@ -182,30 +289,49 @@ contract ClearanceAuction is IClearanceAuction, AbstractCallback, Ownable2Step, 
         if (block.timestamp >= loop_.windowEnd) revert WindowClosed();
         if (amount == 0 || amount < minBond) revert BondTooSmall();
         if (loop_.bondCount == MAX_BONDS) revert LoopFull();
-        uint256 fromCredit = withdrawable[msg.sender];
+        uint256 fromCredit = withdrawable[account];
         if (fromCredit > amount) fromCredit = amount;
-        if (msg.value != amount - fromCredit) revert PaymentMismatch();
+        if (value != amount - fromCredit) revert PaymentMismatch();
         uint256 profit = _profit(amount, multiplier);
         if (profit > house) revert HouseShort();
 
         if (fromCredit != 0) {
-            withdrawable[msg.sender] -= fromCredit;
+            withdrawable[account] -= fromCredit;
             claimable -= fromCredit;
         }
         house -= profit;
         reserved += profit;
         locked += amount;
         loop_.pot += amount;
-        _bonds[loopId][loop_.bondCount] = Bond({
-            bidder: msg.sender,
-            up: up,
-            multiplier: multiplier,
-            amount: amount
-        });
+        _bonds[loopId][loop_.bondCount] = Bond({bidder: account, up: up, multiplier: multiplier, amount: amount});
         loop_.bondCount += 1;
 
-        if (msg.value != 0) Address.sendValue(payable(address(vault)), msg.value);
-        emit BondPosted(loopId, msg.sender, up, multiplier, amount);
+        if (value != 0) Address.sendValue(payable(address(vault)), value);
+        emit BondPosted(loopId, account, up, multiplier, amount);
+    }
+
+    function _deposit(address account, uint256 amount) internal {
+        if (amount == 0) revert ZeroDeposit();
+        withdrawable[account] += amount;
+        claimable += amount;
+        Address.sendValue(payable(address(vault)), amount);
+        emit Deposited(account, amount);
+    }
+
+    function _authorizeSessionKey(
+        address account,
+        address sessionKey,
+        uint128 maxBet,
+        uint128 totalLimit,
+        uint64 expiresAt
+    ) internal {
+        if (sessionKey == address(0) || sessionKey == account) revert InvalidSessionKey();
+        if (maxBet == 0 || totalLimit == 0 || maxBet > totalLimit || expiresAt <= block.timestamp) {
+            revert InvalidSessionLimits();
+        }
+        sessionKeys[account][sessionKey] =
+            SessionKey({maxBet: maxBet, totalLimit: totalLimit, spent: 0, expiresAt: expiresAt});
+        emit SessionKeyAuthorized(account, sessionKey, maxBet, totalLimit, expiresAt);
     }
 
     /// @notice Emits the origin when the window has elapsed, with or without stakes.

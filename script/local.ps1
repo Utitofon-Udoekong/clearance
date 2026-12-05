@@ -1,16 +1,20 @@
 # Deploys Clearance onto a local Anvil (chain id 31337) and etches BaseTime.
 # Uses Anvil's published default account. Refuses any other chain id.
 
+param(
+    [string]$RpcUrl = "http://127.0.0.1:8545"
+)
+
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $env:Path = "$env:USERPROFILE\.foundry\bin;" + $env:Path
 
-$rpc = "http://127.0.0.1:8545"
+$rpc = $RpcUrl
 $chain = (cast chain-id --rpc-url $rpc).Trim()
 if ($chain -ne "31337") { throw "local.ps1 only runs against chain id 31337 (got $chain)" }
 
-# Anvil's documented account 0. Not a funded key.
+# Anvil's published test account 0. Never use this key outside local Anvil.
 $pk = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 $proxy = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 $baseTime = "0x4200000000000000000000000000000000000030"

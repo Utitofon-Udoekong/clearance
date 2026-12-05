@@ -64,26 +64,31 @@ $lasnaFee = @("--with-gas-price", "120gwei", "--priority-gas-price", "1gwei")
 
 Write-Host "Deploying ClearanceReactive on Lasna"
 forge script script/DeployReactive.s.sol:DeployReactive --rpc-url $env:LASNA_RPC --broadcast --slow @lasnaFee
+if ($LASTEXITCODE -ne 0) { throw "ClearanceReactive deployment failed." }
 $reactive = Get-CreatedAddress "broadcast/DeployReactive.s.sol/5318007/run-latest.json" "ClearanceReactive"
 $env:REACTIVE_ADDRESS = $reactive
 Write-Host "Reactive $reactive"
 
 Write-Host "Deploying ClearanceAuction on Base Sepolia"
 forge script script/DeployAuction.s.sol:DeployAuction --rpc-url $env:BASE_SEPOLIA_RPC --broadcast --slow
+if ($LASTEXITCODE -ne 0) { throw "ClearanceAuction deployment failed." }
 $auction = Get-CreatedAddress "broadcast/DeployAuction.s.sol/84532/run-latest.json" "ClearanceAuction"
 $env:AUCTION_ADDRESS = $auction
 Write-Host "Auction $auction"
 
 Write-Host "Subscribing once on Lasna"
 forge script script/ArmReactive.s.sol:ArmReactive --rpc-url $env:LASNA_RPC --broadcast --slow @lasnaFee
+if ($LASTEXITCODE -ne 0) { throw "Reactive subscription failed." }
 
 $proxy = "0x476F44b11F5C942c58f4c8E3d0300E5710743585"
 $deposit = $env:CALLBACK_DEPOSIT_WEI
 if ([string]::IsNullOrWhiteSpace($deposit)) { $deposit = "20000000000000000" }
 Write-Host "Crediting the auction at the Base Sepolia callback proxy"
 cast send $proxy "depositTo(address)" $auction --value $deposit --rpc-url $env:BASE_SEPOLIA_RPC --private-key $env:DEPLOYER_PRIVATE_KEY | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "Callback proxy deposit failed." }
 
 $vault = cast call $auction "vault()(address)" --rpc-url $env:BASE_SEPOLIA_RPC
+if ($LASTEXITCODE -ne 0) { throw "Could not read the deployed BondVault address." }
 New-Item -ItemType Directory -Force -Path (Join-Path $root "deployments") | Out-Null
 $record = @{
     reactive = $reactive
