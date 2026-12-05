@@ -37,29 +37,44 @@ function readUint(value: unknown, name: string): bigint {
 }
 
 export async function POST(request: Request) {
+  let body: Partial<RelayBody>;
   try {
-    const body = (await request.json()) as Partial<RelayBody>;
-    if (
-      typeof body.owner !== "string" ||
-      !isAddress(body.owner) ||
-      typeof body.sessionKey !== "string" ||
-      !isAddress(body.sessionKey) ||
-      typeof body.up !== "boolean" ||
-      !Number.isInteger(body.multiplier) ||
-      ![1, 2, 3, 16].includes(body.multiplier as number) ||
-      typeof body.signature !== "string" ||
-      !/^0x[0-9a-f]+$/i.test(body.signature)
-    ) {
-      return Response.json({ error: "Malformed bet authorization." }, { status: 400 });
-    }
+    body = (await request.json()) as Partial<RelayBody>;
+  } catch {
+    return Response.json({ error: "Malformed bet authorization." }, { status: 400 });
+  }
+  if (
+    typeof body.owner !== "string" ||
+    !isAddress(body.owner) ||
+    typeof body.sessionKey !== "string" ||
+    !isAddress(body.sessionKey) ||
+    typeof body.up !== "boolean" ||
+    !Number.isInteger(body.multiplier) ||
+    ![1, 2, 3, 16].includes(body.multiplier as number) ||
+    typeof body.signature !== "string" ||
+    !/^0x[0-9a-f]+$/i.test(body.signature)
+  ) {
+    return Response.json({ error: "Malformed bet authorization." }, { status: 400 });
+  }
 
-    const loopId = readUint(body.loopId, "loopId");
-    const amount = readUint(body.amount, "amount");
-    const nonce = readUint(body.nonce, "nonce");
-    const deadline = readUint(body.deadline, "deadline");
-    const owner = getAddress(body.owner);
-    const sessionKey = getAddress(body.sessionKey);
-    const signature = body.signature as Hex;
+  let loopId: bigint;
+  let amount: bigint;
+  let nonce: bigint;
+  let deadline: bigint;
+  try {
+    loopId = readUint(body.loopId, "loopId");
+    amount = readUint(body.amount, "amount");
+    nonce = readUint(body.nonce, "nonce");
+    deadline = readUint(body.deadline, "deadline");
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "Malformed bet authorization.";
+    return Response.json({ error: message }, { status: 400 });
+  }
+
+  const owner = getAddress(body.owner);
+  const sessionKey = getAddress(body.sessionKey);
+  const signature = body.signature as Hex;
+  try {
     const { chainId, chain, auction, publicClient, walletClient, account } = getServerRelayConfig();
 
     if (await publicClient.getChainId() !== chainId) {
@@ -131,6 +146,7 @@ export async function POST(request: Request) {
     return Response.json({ hash });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : "The bet could not be relayed.";
-    return Response.json({ error: message }, { status: 400 });
+    console.error("Session bet relay failed:", message);
+    return Response.json({ error: message }, { status: 500 });
   }
 }

@@ -94,6 +94,26 @@ type WriteRequest =
 
 const MIN_STAKE = parseEther("0.0005");
 
+function isApiRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readApiResponse(response: Response, endpoint: string): Promise<Record<string, unknown>> {
+  const text = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text) as unknown;
+  } catch {
+    const detail = text.trim().replace(/\s+/g, " ").slice(0, 180);
+    if (!response.ok) {
+      throw new Error(`${endpoint} failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`);
+    }
+    throw new Error(`${endpoint} returned a non-JSON response.`);
+  }
+  if (!isApiRecord(payload)) throw new Error(`${endpoint} returned an invalid response.`);
+  return payload;
+}
+
 let writeQueue: Promise<void> = Promise.resolve();
 
 function enqueueWrite<T>(work: () => Promise<T>): Promise<T> {
@@ -437,10 +457,14 @@ export default function HomePage() {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ action }),
         });
-        const data = (await response.json()) as { status?: string; hash?: string; error?: string };
-        if (!response.ok) throw new Error(data.error ?? "Could not advance the round.");
+        const data = await readApiResponse(response, "Round progression");
+        if (!response.ok) {
+          throw new Error(
+            typeof data.error === "string" ? data.error : `Round progression failed (HTTP ${response.status}).`,
+          );
+        }
         if (data.status === "submitted") {
-          if (!data.hash || !/^0x[0-9a-f]{64}$/i.test(data.hash)) {
+          if (typeof data.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(data.hash)) {
             throw new Error("The round relay returned an invalid transaction hash.");
           }
           await publicClient.waitForTransactionReceipt({ hash: data.hash as Hex });
@@ -656,8 +680,13 @@ export default function HomePage() {
         signature,
       }),
     });
-    const result = (await response.json()) as { hash?: string; error?: string };
-    if (!response.ok || !result.hash) throw new Error(result.error ?? "The relayer did not accept the bet.");
+    const result = await readApiResponse(response, "Bet relay");
+    if (!response.ok) {
+      throw new Error(typeof result.error === "string" ? result.error : `Bet relay failed (HTTP ${response.status}).`);
+    }
+    if (typeof result.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(result.hash)) {
+      throw new Error("The bet relay returned an invalid transaction hash.");
+    }
     return result.hash as Hex;
   }
 
@@ -788,6 +817,46 @@ export default function HomePage() {
             remaining={remaining}
             pauseLeft={view === "result" ? holdLeft : pauseLeft}
           />
+          <form
+            className="form"
+            onSubmit={(event) => {
+              event.preventDefault();
+            }}
+          >
+            <label>
+              Stake
+              <input aria-label="Stake in ETH" value={stake} onChange={(event) => setStake(event.target.value)} />
+            </label>
+            <div className="multiples">
+              {MULTIPLIERS.map((item) => (
+                <button key={item} type="button" data-on={item === multiple} onClick={() => setMultiple(item)}>
+                  {item}x
+                </button>
+              ))}
+            </div>
+            <p className="earn">Earns {earnLabel(stake, multiple)} ETH</p>
+            {view !== "betting" ? (
+              <p className="meta" role="status" aria-live="polite">
+                {view === "result"
+                  ? "Next round opens shortly. Bets are not queued."
+                  : view === "pause"
+                    ? "Next round starts shortly."
+                    : view === "measuring"
+                      ? "Waiting for the round callback. Bets are not queued."
+                      : view === "closing"
+                        ? "Betting is closed. Bets are not queued."
+                        : "Loading round status."}
+              </p>
+            ) : null}
+            <div className="sides">
+              <button className="up" type="button" disabled={pending || !signer || view !== "betting" || !(activeSession ? sessionStakeCovered(stake, owed) : stakeCovered(stake, balance, owed))} onClick={() => void onBet(true)}>
+                Up
+              </button>
+              <button className="down" type="button" disabled={pending || !signer || view !== "betting" || !(activeSession ? sessionStakeCovered(stake, owed) : stakeCovered(stake, balance, owed))} onClick={() => void onBet(false)}>
+                Down
+              </button>
+            </div>
+          </form>
           <dl className="stats">
             <div>
               <dt>House</dt>
@@ -895,35 +964,6 @@ export default function HomePage() {
               </>
             )}
           </section>
-          {view === "result" || view === "measuring" || view === "pause" ? null : (
-            <form
-              className="form"
-              onSubmit={(event) => {
-                event.preventDefault();
-              }}
-            >
-              <label>
-                Stake
-                <input aria-label="Stake in ETH" value={stake} onChange={(event) => setStake(event.target.value)} />
-              </label>
-              <div className="multiples">
-                {MULTIPLIERS.map((item) => (
-                  <button key={item} type="button" data-on={item === multiple} onClick={() => setMultiple(item)}>
-                    {item}x
-                  </button>
-                ))}
-              </div>
-              <p className="earn">Earns {earnLabel(stake, multiple)} ETH</p>
-              <div className="sides">
-                <button className="up" type="button" disabled={pending || !signer || view !== "betting" || !(activeSession ? sessionStakeCovered(stake, owed) : stakeCovered(stake, balance, owed))} onClick={() => void onBet(true)}>
-                  Up
-                </button>
-                <button className="down" type="button" disabled={pending || !signer || view !== "betting" || !(activeSession ? sessionStakeCovered(stake, owed) : stakeCovered(stake, balance, owed))} onClick={() => void onBet(false)}>
-                  Down
-                </button>
-              </div>
-            </form>
-          )}
           <BetList bets={view === "pause" && result ? resultBets : bets} signer={signer} loop={view === "pause" && result ? result : loop} />
           <MyBets points={prints} />
         </aside>
