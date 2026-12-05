@@ -76,6 +76,23 @@ npm run dev
 
 The app is served at `http://localhost:3000`. `NEXT_PUBLIC_LOCAL_KEY` is only for Anvil and is rejected unless the configured chain ID is `31337`.
 
+## Deploy to Vercel
+
+Import the repository into Vercel and set **Root Directory** to `web`. Keep the detected Next.js framework settings: `npm install` for install, `npm run build` for build, and the default `.next` output.
+
+Add these environment variables for the Vercel environments you plan to deploy:
+
+```dotenv
+NEXT_PUBLIC_CHAIN_ID=84532
+NEXT_PUBLIC_RPC_URL=https://sepolia.base.org
+NEXT_PUBLIC_AUCTION_ADDRESS=0xB4db41F5CB384a4622f6391ABb8D09Ce3BD12839
+NEXT_PUBLIC_REACTIVE_ADDRESS=0x8760d027ada1221204b9919B2AaecE0F53484D47
+NEXT_PUBLIC_LASNA_RPC=https://lasna-rpc.rnk.dev/
+NEXT_PUBLIC_LOCAL_KEY=
+```
+
+These settings point the demo at the Base Sepolia testnet deployment. Do not add a deployer private key to Vercel; the frontend uses a connected wallet for transactions.
+
 ## Test, deploy, and measure
 
 Run the 20 Foundry tests:
