@@ -2,11 +2,13 @@
 
 ## A prediction market for cross-chain callback speed
 
+**Live app:** [clearance-liard.vercel.app](https://clearance-liard.vercel.app) — connect a wallet on Base Sepolia to participate.
+
 Clearance turns the time taken by a real cross-chain callback into a live, verifiable game. One market runs continuously: in each five-second round, players stake ETH on whether the next callback will be **slower (Up)** or **faster (Down)** than the previous measured loop. Players choose a payout multiplier of 1x, 2x, 3x, or 16x.
 
 The result is measured by the contracts, not estimated by the browser or a server. A transaction starts the loop on Base Sepolia, a reactive contract sees it on Lasna, and a callback returns to Base Sepolia. The callback subtracts the Base millisecond timestamp recorded at the start from the Base millisecond timestamp at the end.
 
-## Verified live run
+## Verified on-chain measurement
 
 <!-- measurement:start -->
 **Measured callback loop: 1,400 ms.**
@@ -19,7 +21,7 @@ The result is measured by the contracts, not estimated by the browser or a serve
 The origin transaction emits `AnswerUpdated` from Clearance and includes `BaseTime.timestampMs()`. The event resembles Chainlink's event shape, but it is emitted by the Clearance auction itself; the live Chainlink feed is not used as the origin.
 <!-- measurement:end -->
 
-The demo's **0.0005 ETH Up bet at 2x won**. The resulting **0.001 ETH** credit was withdrawn in [this transaction](https://sepolia.basescan.org/tx/0x08a15ff3e493ee4eab44cd95b37024f4bb4a03f979e7aa5f46b214ab1d37b342) at a total fee of about 0.00000024531 ETH.
+In this recorded round, the **0.0005 ETH Up bet at 2x won**. The resulting **0.001 ETH** credit was withdrawn in [this transaction](https://sepolia.basescan.org/tx/0x08a15ff3e493ee4eab44cd95b37024f4bb4a03f979e7aa5f46b214ab1d37b342) at a total fee of about 0.00000024531 ETH.
 
 ## How a round works
 
@@ -36,7 +38,7 @@ The measured interval includes the origin transaction, Lasna event processing, c
 
 The **Loop time** chart shows measured callback times and bet outcomes. The round panel shows the countdown or result; controls let a connected wallet choose Up or Down, stake, and multiplier. The house balance, leaderboard, and the connected player's recent bets are shown alongside the chart. Connect an injected wallet on Base Sepolia to place a bet or withdraw a credit.
 
-## Current testnet deployment
+## Live testnet deployment
 
 | Contract | Network | Address |
 | --- | --- | --- |
@@ -80,18 +82,13 @@ The app is served at `http://localhost:3000`. `NEXT_PUBLIC_LOCAL_KEY` is only fo
 
 Import the repository into Vercel and set **Root Directory** to `web`. Keep the detected Next.js framework settings: `npm install` for install, `npm run build` for build, and the default `.next` output.
 
-Add these environment variables for the Vercel environments you plan to deploy:
+Set the auction address in Vercel's project environment:
 
 ```dotenv
-NEXT_PUBLIC_CHAIN_ID=84532
-NEXT_PUBLIC_RPC_URL=https://sepolia.base.org
 NEXT_PUBLIC_AUCTION_ADDRESS=0xB4db41F5CB384a4622f6391ABb8D09Ce3BD12839
-NEXT_PUBLIC_REACTIVE_ADDRESS=0x8760d027ada1221204b9919B2AaecE0F53484D47
-NEXT_PUBLIC_LASNA_RPC=https://lasna-rpc.rnk.dev/
-NEXT_PUBLIC_LOCAL_KEY=
 ```
 
-These settings point the demo at the Base Sepolia testnet deployment. Do not add a deployer private key to Vercel; the frontend uses a connected wallet for transactions.
+The app defaults to Base Sepolia and its public RPC. Keep `NEXT_PUBLIC_LOCAL_KEY` empty; users sign transactions with their own connected wallets. Do not add a deployer private key to Vercel.
 
 ## Test, deploy, and measure
 
@@ -104,7 +101,7 @@ forge test
 
 The tests cover callback and reactive authorization, valid and ignored logs, winning and losing bets, house reserves, refunds, and round timing.
 
-To deploy, put `DEPLOYER_PRIVATE_KEY` in the root `.env` file. The same wallet needs Base Sepolia ETH and Lasna lREACT. Never commit `.env`. For a minimal test deployment, the following amounts were used:
+To deploy, put `DEPLOYER_PRIVATE_KEY` in the root `.env` file. The same wallet needs Base Sepolia ETH and Lasna lREACT. Never commit `.env`. For a low-cost testnet deployment, use:
 
 ```powershell
 $env:REACTIVE_FUND_WEI = "50000000000000000"
