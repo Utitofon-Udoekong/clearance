@@ -1,4 +1,4 @@
-import { createPublicClient, createWalletClient, defineChain, http, isAddress, type Chain } from "viem";
+import { createPublicClient, createWalletClient, defineChain, fallback, http, isAddress, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
 import { injected } from "@wagmi/core";
@@ -26,7 +26,15 @@ export const lasna = defineChain({
   blockExplorers: { default: { name: "Reactscan", url: "https://lasna.reactscan.net" } },
 });
 
-const transport = http(rpcUrl, { batch: { batchSize: 40, wait: 10 } });
+const transport =
+  chainId === 84532
+    ? fallback([
+        http(rpcUrl, { batch: { batchSize: 40, wait: 10 } }),
+        ...(rpcUrl === "https://base-sepolia-rpc.publicnode.com"
+          ? []
+          : [http("https://base-sepolia-rpc.publicnode.com", { batch: { batchSize: 40, wait: 10 } })]),
+      ])
+    : http(rpcUrl, { batch: { batchSize: 40, wait: 10 } });
 
 export const publicClient = createPublicClient({ chain, transport });
 export const lasnaClient = createPublicClient({ chain: lasna, transport: http(lasnaRpc) });

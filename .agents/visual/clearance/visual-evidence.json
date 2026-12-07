@@ -1,0 +1,65 @@
+{
+  "schemaVersion": "uizze.visual-evidence.v1",
+  "scope": "Clearance board redesign. No generated target: image generation is limited to explicit image requests, and Uizze references were not connected. Captures are the running page, inspected against the timing-bench direction.",
+  "platform": "web",
+  "sources": [
+    {
+      "path": "../../../web/app/page.tsx",
+      "sha256": "b9af0a2ea2c112c21d34361ed8b2ca1f9e02921fa9d6c2319104c54a4abfb3dd"
+    },
+    {
+      "path": "../../../web/app/globals.css",
+      "sha256": "5bc6b43e6b8bc54d862b7a558ba035e753051ec936f5cfb251109362f5438acf"
+    },
+    {
+      "path": "../../../web/lib/phase.ts",
+      "sha256": "bc0e595bf5f8194283cdad8598e018b70e2ed853522fccf8e5b7986cf667efcc"
+    }
+  ],
+  "comparison": "existing-system",
+  "requiredChecks": [
+    { "id": "desktop-board", "kind": "visual" },
+    { "id": "mobile-board", "kind": "visual" },
+    { "id": "post-bond", "kind": "interaction" }
+  ],
+  "checks": [
+    {
+      "id": "desktop-board",
+      "status": "pass",
+      "state": "Latest refunded loop at 43000 ms, open auction 4 with one posted bond, older settled loop at 1000 ms",
+      "environment": { "kind": "browser", "name": "Chromium", "width": 1280, "height": 800 },
+      "observed": "At a 1280 by 800 page viewport the sentence is one line, the clock and signer sit on the mast, and the latest measured latency is the only display-scale accent. Open auction is an outline because an auction is already open. The saved bitmap is the browser panel, 938 by 771, so its right edge crops the readout.",
+      "artifacts": [
+        { "path": "desktop.png", "kind": "image", "sha256": "55045d1ec1332ee69dab44714471769beff78eefa2f547f9cf72efc46496622a" }
+      ]
+    },
+    {
+      "id": "mobile-board",
+      "status": "pass",
+      "state": "Same auctions at a 390 by 844 viewport",
+      "environment": { "kind": "browser", "name": "Chromium", "width": 390, "height": 844 },
+      "observed": "The form and traces stack. Addresses stay on one line. The latest latency remains in the first screen. No horizontal page overflow. The saved bitmap is the browser panel, not a 390-wide file.",
+      "artifacts": [
+        { "path": "mobile.png", "kind": "image", "sha256": "3e5f71993d2522c3289a95182770a2c11cf0315f7fbf224e02a3e3dce782f7ac" }
+      ]
+    },
+    {
+      "id": "post-bond",
+      "status": "pass",
+      "state": "Auction 4 open with a 1500 ms bond of 0.001 ETH posted",
+      "environment": { "kind": "browser", "name": "Chromium", "width": 1280, "height": 800 },
+      "observed": "Opened an auction, submitted abc and got an alert while the field kept the value, replaced it with 1500, and the bond posted. Release appeared for the opener. Post bond is the filled accent.",
+      "steps": [
+        "Click Open auction and wait for auction 4",
+        "Enter abc and submit Post bond",
+        "Confirm the alert and that the field still shows abc",
+        "Replace the bound with 1500 and submit",
+        "Confirm the 1500 ms bond is posted and Release is available"
+      ],
+      "artifacts": [
+        { "path": "form.png", "kind": "image", "sha256": "9444075abbec802eb315722b3ff544c23cea4ca2f3777deac13c5054431aa644" }
+      ]
+    }
+  ],
+  "unresolved": []
+}

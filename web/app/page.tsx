@@ -285,6 +285,8 @@ export default function HomePage() {
   const progressing = useRef(false);
   const betting = useRef(false);
   const settling = useRef(new Set<string>());
+  const refreshing = useRef(false);
+  const delayedCallback = useRef<bigint | null>(null);
 
   const mounted = useMounted();
   const connected = mounted && isConnected && address ? address : undefined;
@@ -310,14 +312,11 @@ export default function HomePage() {
 
   const refresh = useCallback(async () => {
     if (!auctionAddress) return;
-    const [count, walletBalance] = await Promise.all([
-      publicClient.readContract({
-        address: auctionAddress,
-        abi: auctionAbi,
-        functionName: "loopCount",
-      }),
-      signer ? publicClient.getBalance({ address: signer }) : Promise.resolve(0n),
-    ]);
+    const count = await publicClient.readContract({
+      address: auctionAddress,
+      abi: auctionAbi,
+      functionName: "loopCount",
+    });
     const previousId = count > 1n ? count - 1n : count;
     const [current, books, previous, houseAmount, owedAmount] = await Promise.all([
       readLoop(count),
@@ -342,7 +341,6 @@ export default function HomePage() {
     setBets((currentBets) => (betting.current && books.length < currentBets.length ? currentBets : books));
     setResult(finished);
     setResultBets(finished ? await readBonds(finished.id) : []);
-    setBalance(walletBalance);
     setHouse(houseAmount);
     const lastSettled = current.phase === 2 || current.phase === 3 ? count : count > 1n ? count - 1n : 0n;
     if (!loadingArchive.current && lastSettled > covered.current && auctionAddress) {
@@ -367,6 +365,15 @@ export default function HomePage() {
       setOwed(owedAmount);
     } else if (!signer) {
       setOwed(0n);
+    }
+    if (signer) {
+      try {
+        setBalance(await publicClient.getBalance({ address: signer }));
+      } catch (cause: unknown) {
+        setBalance(0n);
+        setError(readable(cause, "Could not read the wallet balance."));
+      }
+    } else {
       setBalance(0n);
     }
     setReady(true);
@@ -377,12 +384,18 @@ export default function HomePage() {
     if (accountStatus === "connecting" || accountStatus === "reconnecting") return;
     let stopped = false;
     const run = () => {
-      void refresh().catch((cause: unknown) => {
-        if (!stopped) setError(cause instanceof Error ? cause.message : "The round could not be read.");
-      });
+      if (stopped || refreshing.current) return;
+      refreshing.current = true;
+      void refresh()
+        .catch((cause: unknown) => {
+          if (!stopped) setError(readable(cause, "The round could not be read."));
+        })
+        .finally(() => {
+          refreshing.current = false;
+        });
     };
     run();
-    const timer = setInterval(run, 1000);
+    const timer = setInterval(run, 2000);
     return () => {
       stopped = true;
       clearInterval(timer);
@@ -398,6 +411,14 @@ export default function HomePage() {
   const view = roundView(loop, now);
   const remaining = loop ? Math.max(0, Number(loop.windowEnd) - now / 1000) : 0;
   const pauseLeft = loop ? Math.max(0, Number(loop.windowStart) - now / 1000) : 0;
+  const callbackDelayed =
+    view === "measuring" && loop !== null && now - Number(loop.originMs) >= 60_000;
+
+  useEffect(() => {
+    if (!callbackDelayed || !loop || delayedCallback.current === loop.id) return;
+    delayedCallback.current = loop.id;
+    setError(`Round ${loop.id.toString()} is still waiting for its callback. The app will keep checking.`);
+  }, [callbackDelayed, loop]);
 
   useEffect(() => {
     if (chain.id !== 31337 || !ready || view !== "closing" || !loop || pending) return;
@@ -835,9 +856,12 @@ export default function HomePage() {
         }
       />
       {error ? (
-        <p className="error" role="alert">
-          {error}
-        </p>
+        <aside className="toast-error" role="alert">
+          <p>{error}</p>
+          <button type="button" aria-label="Dismiss error" onClick={() => setError("")}>
+            Dismiss
+          </button>
+        </aside>
       ) : null}
       <section className="board" aria-label="Current round">
         <History points={prints} liveId={loop?.id ?? null} />
@@ -875,7 +899,9 @@ export default function HomePage() {
                   : view === "pause"
                     ? "Next round starts shortly."
                     : view === "measuring"
-                      ? "Waiting for the round callback. Bets are not queued."
+                      ? callbackDelayed
+                        ? "Callback delayed. Still checking."
+                        : "Waiting for the round callback. Bets are not queued."
                       : view === "closing"
                         ? "Betting is closed. Bets are not queued."
                         : "Loading round status."}
@@ -1681,6 +1707,7 @@ async function readSettledRange(from: bigint, to: bigint, previousMeasured: numb
 
 function readable(cause: unknown, fallback: string): string {
   const message = cause instanceof Error ? cause.message : fallback;
+  if (/timed out|timeout|took too long/i.test(message)) return "The RPC request timed out. The app will retry shortly.";
   if (message.includes("WindowClosed") || message.includes("0x2f23cfcd")) return "That round just closed.";
   if (message.includes("WindowPaused")) return "The next round has not opened.";
   if (message.includes("NotSettled")) return "This round is still settling.";

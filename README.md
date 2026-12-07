@@ -71,6 +71,8 @@ CLEARANCE_AUCTION_ADDRESS=0xd11909a2b46ddf3c87326938af06cd8ff05b68da
 CLEARANCE_RELAYER_PRIVATE_KEY=<dedicated low-balance relayer key>
 ```
 
+On Base Sepolia, the app and relay try the configured RPC first and fall back to PublicNode if it times out. Public RPC endpoints can still be rate-limited.
+
 `CLEARANCE_RELAYER_PRIVATE_KEY` is a server secret and must be added as a Secret Environment Variable in Vercel's project settings. Fund its address with Base Sepolia ETH for bet and round-progression transactions. Never put it in `.env.production`, a `NEXT_PUBLIC_` variable, or source control. The local `web/.env.production` file is ignored by Git; configure the public deployment settings directly in Vercel. Keep `NEXT_PUBLIC_LOCAL_KEY` empty on Vercel. Local Anvil automation continues to use the Anvil-only local key.
 
 ### Relayer key and gas funding

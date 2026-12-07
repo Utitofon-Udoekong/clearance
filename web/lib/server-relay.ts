@@ -2,6 +2,7 @@ import {
   createPublicClient,
   createWalletClient,
   defineChain,
+  fallback,
   getAddress,
   http,
   isAddress,
@@ -34,7 +35,13 @@ export function getServerRelayConfig() {
       : {}),
   });
   const account = privateKeyToAccount(privateKey as Hex);
-  const transport = http(rpcUrl);
+  const transport =
+    chainId === 84532
+      ? fallback([
+          http(rpcUrl),
+          ...(rpcUrl === "https://base-sepolia-rpc.publicnode.com" ? [] : [http("https://base-sepolia-rpc.publicnode.com")]),
+        ])
+      : http(rpcUrl);
   return {
     chainId,
     chain,
